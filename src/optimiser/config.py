@@ -325,6 +325,26 @@ class APIConfig:
     query_max_limit: int = 10000
     query_timeout_s: float = 5.0
 
+    # --- OIDC login -------------------------------------------------------
+    # Off by default: the bearer token alone remains a complete, working
+    # configuration, so this cannot break an existing deployment by being
+    # added. Turned on, it is checked FIRST and the bearer still works for
+    # scripted callers.
+    #
+    # Secrets come from the environment, never from this file, exactly like
+    # bearer_token_env: config.toml is checked into a repo somewhere sooner
+    # or later.
+    oidc_enabled: bool = False
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret_env: str = "EO_OIDC_CLIENT_SECRET"
+    oidc_redirect_uri: str = ""
+    # FULLY QUALIFIED, e.g. "solar-admin@idm.nthb.it". Kanidm emits group
+    # claims as SPNs and the check is an exact match.
+    oidc_required_group: str = ""
+    oidc_session_secret_env: str = "EO_SESSION_SECRET"
+    oidc_session_ttl_s: int = 12 * 60 * 60
+
 
 @dataclass(frozen=True, slots=True)
 class Config:

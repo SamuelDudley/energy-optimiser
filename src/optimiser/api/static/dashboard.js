@@ -117,6 +117,8 @@ function isNarrowViewport() {
 
 const state = {
   token: null,
+  session: false,
+  who: null,
   config: null,
   snapshot: null,
   ready: null,                    // /readyz response: { ok, state, sigenergy_connected }
@@ -219,12 +221,23 @@ function clearError() {
 // ── API ────────────────────────────────────────────────────────────
 
 async function apiFetch(path, opts = {}) {
-  if (!state.token) throw new Error("no token");
-  const headers = Object.assign({}, opts.headers || {}, {
-    "Authorization": `Bearer ${state.token}`,
-  });
+  // With an OIDC session the cookie carries the auth and no header is
+  // needed; fetch sends same-origin cookies by default. The bearer path is
+  // unchanged for anyone still using a token.
+  if (!state.session && !state.token) throw new Error("no session and no token");
+  const headers = Object.assign({}, opts.headers || {});
+  if (!state.session && state.token) {
+    headers["Authorization"] = `Bearer ${state.token}`;
+  }
   const res = await fetch(path, Object.assign({}, opts, { headers }));
   if (res.status === 401) {
+    if (state.session) {
+      // The session expired underneath us. Send the user back through the
+      // identity provider rather than showing an error they cannot act on.
+      window.location.href = "/auth/login?rd=" +
+        encodeURIComponent(window.location.pathname + window.location.search);
+      throw new Error("session expired — signing in again");
+    }
     localStorage.removeItem(TOKEN_LS_KEY);
     state.token = null;
     throw new Error("unauthorized — token cleared, reload to re-enter");
@@ -357,6 +370,32 @@ async function fetchLogs(limit = 200) {
 }
 
 // ── Token bootstrap ────────────────────────────────────────────────
+
+// Ask the server whether this browser already has a session. Only if it
+// has none, and login is not configured, do we fall back to prompting for
+// a token — so a configured deployment never shows the prompt at all.
+async function ensureAuth() {
+  try {
+    const res = await fetch("/auth/whoami");
+    if (res.ok) {
+      const who = await res.json();
+      if (who.authenticated) {
+        state.session = true;
+        state.who = who.who || null;
+        return true;
+      }
+      // Login IS configured (the endpoint exists) but this browser has no
+      // session: go and get one instead of asking for a token.
+      window.location.href = "/auth/login?rd=" +
+        encodeURIComponent(window.location.pathname + window.location.search);
+      return false;
+    }
+  } catch (e) {
+    // No login configured, or the server is unreachable. Fall through to
+    // the token prompt, which is the pre-existing behaviour.
+  }
+  return ensureToken();
+}
 
 function ensureToken() {
   let t = localStorage.getItem(TOKEN_LS_KEY);
@@ -1603,7 +1642,7 @@ async function main() {
     redrawDailySpend();
   });
 
-  if (!ensureToken()) return;
+  if (!(await ensureAuth())) return;
 
   await loadConfig();
   await loadHistory();

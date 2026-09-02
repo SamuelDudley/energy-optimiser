@@ -40,6 +40,7 @@ from .handlers.snapshots import snapshots
 from .handlers.stream import dashboard_stream
 from .handlers.tables import table_rows
 from .probe import API_CONFIG_KEY, SERVICE_PROBE_KEY, ServiceProbe
+from . import oidc
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,14 @@ logger = logging.getLogger(__name__)
 # the bearer token and uses it for the data fetches.
 _PUBLIC_PATHS = (
     "/",
+    # The login endpoints themselves cannot sit behind the auth check, or
+    # there is no way to become authenticated. /auth/callback is safe to
+    # expose: it refuses anything without a valid signed in-flight cookie
+    # and a matching state.
+    "/auth/login",
+    "/auth/callback",
+    "/auth/logout",
+    "/auth/whoami",
     "/healthz",
     "/readyz",
     "/favicon.ico",
@@ -100,9 +109,30 @@ class APIServer:
         # at startup rather than quietly shipping an open API.
         token = load_token(self._config.bearer_token_env)
 
-        app = web.Application(middlewares=[make_auth_middleware(token, _PUBLIC_PATHS)])
+        # Fails closed the same way the bearer does: if login is switched on
+        # but misconfigured, that is a startup error, not a silent fallback
+        # to bearer-only.
+        oidc_settings = None
+        if getattr(self._config, "oidc_enabled", False):
+            oidc_settings = oidc.load_settings(self._config)
+            logger.info(
+                "OIDC login enabled: issuer=%s group=%s",
+                oidc_settings.issuer, oidc_settings.required_group,
+            )
+
+        app = web.Application(
+            middlewares=[make_auth_middleware(token, _PUBLIC_PATHS, oidc_settings)]
+        )
+        if oidc_settings is not None:
+            app[oidc.OIDC_SETTINGS_KEY] = oidc_settings
         app[SERVICE_PROBE_KEY] = self._probe
         app[API_CONFIG_KEY] = self._config
+
+        if oidc_settings is not None:
+            app.router.add_get("/auth/login", oidc.login)
+            app.router.add_get("/auth/callback", oidc.callback)
+            app.router.add_get("/auth/logout", oidc.logout)
+            app.router.add_get("/auth/whoami", oidc.whoami)
 
         app.router.add_get("/", root)
         app.router.add_get("/healthz", healthz)
