@@ -166,6 +166,56 @@ class TestBuildLoadProfile:
         assert all(abs(s - 0.5) < 1e-3 for s in profile.slots), profile.slots
 
 
+    @freeze_time("2026-01-15")
+    def test_observable_mains_is_not_subtracted_from_profile(self) -> None:
+        """The `mains` CT is an observable grid meter, signed negative
+        when exporting. It is not a controllable load the LP re-adds, so
+        subtracting it would inflate baseload by the export power. Flat
+        1.5 kW house load with a -3.0 kW mains reading must stay 1.5 kW."""
+        store = _make_store()
+        base = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+        for day in range(10):
+            for interval in range(288):
+                ts = base + timedelta(days=day, minutes=interval * 5)
+                store.write_telemetry(
+                    TelemetryRow(
+                        ts=ts,
+                        soc_pct=50.0,
+                        battery_kw=0.0,
+                        pv_kw=0.0,
+                        grid_kw=-3.0,
+                        grid_kw_shelly=-3.0,
+                        house_load_kw=1.5,
+                        import_price=20.0,
+                        export_price=5.0,
+                        spot_price=6.0,
+                        renewables_pct=40.0,
+                        spike_status="none",
+                        pv_forecast_kw=0.0,
+                        outdoor_temp_c=20.0,
+                        occupied=True,
+                        ems_mode=2,
+                        planner_action="self_consume",
+                        planner_reason="test",
+                    )
+                )
+                store.write_load_telemetry(
+                    LoadTelemetryRow(
+                        ts=ts,
+                        load_id="mains",
+                        category="observable",
+                        power_kw=-3.0,
+                        energy_today_kwh=None,
+                        cycle_state=None,
+                        relay_on=False,
+                    )
+                )
+
+        ts = datetime(2026, 1, 15, 2, 0, 0, tzinfo=UTC)
+        profile = build_load_profile(store, outdoor_temp_c=20.0, occupied=True, timestamp=ts)
+        assert all(abs(s - 1.5) < 1e-3 for s in profile.slots), profile.slots
+
+
 class TestSmoothSlots:
     """Pure-function tests for the boxcar smoother."""
 

@@ -803,9 +803,12 @@ class TelemetryStore:
 
         Returns 48 slots of *non-managed* baseload — `house_load_kw`
         minus the sum of measured managed-load power at the same
-        timestamp, floored at zero. The LP later adds its own forward
-        managed-load plan back into the energy balance, so leaving
-        managed loads in the profile would double-count them.
+        timestamp, floored at zero. Observable loads (the signed grid
+        CT) are not subtracted: the LP never re-adds them and their
+        negative export readings would inflate the baseload. The LP
+        later adds its own forward managed-load plan back into the
+        energy balance, so leaving managed loads in the profile would
+        double-count them.
 
         `statistic` selects the per-slot aggregation:
           - "mean": AVG (default; matches historical behaviour).
@@ -867,6 +870,7 @@ class TelemetryStore:
             f"""WITH managed_per_ts AS (
                 SELECT ts, SUM(COALESCE(power_kw, 0.0)) AS managed_kw
                 FROM load_telemetry
+                WHERE category <> 'observable'
                 GROUP BY ts
             )
             SELECT
