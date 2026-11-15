@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 # Read (input registers, 30xxx)
 REG_EMS_WORK_MODE = 30003  # plant_ems_work_mode, U16
+# 30003 reads this whenever 40029=1, whatever the 40031 sub-mode.
+EMS_WORK_MODE_REMOTE = 7
 REG_GRID_SENSOR_STATUS = 30004  # plant_grid_sensor_status, U16
 REG_GRID_ACTIVE_POWER = 30005  # plant_grid_sensor_active_power, S32 gain=1000 kW
 REG_PLANT_ESS_SOC = 30014  # plant_ess_soc, U16 gain=10 %
@@ -530,6 +532,7 @@ class SigenergyController:
 
             try:
                 ems_mode = await self._read_input_u16(REG_EMS_WORK_MODE)
+                self._check_remote_ems(ems_mode)
                 self._grid_sensor_status = await self._read_input_u16(REG_GRID_SENSOR_STATUS) or 0
                 grid_kw = await self._read_input_s32(REG_GRID_ACTIVE_POWER)
                 soc_raw = await self._read_input_u16(REG_PLANT_ESS_SOC)
@@ -847,6 +850,29 @@ class SigenergyController:
             )
             self._connected = False
             return False
+
+    def _check_remote_ems(self, ems_mode: int | None) -> None:
+        """Forget the cached "remote EMS enabled" when the inverter says
+        it is in local control, so the next dispatch rewrites 40029=1.
+
+        Something other than us can clear 40029 — the watchdog's
+        last-resort fallback, the installer app, a firmware reset. While
+        it is clear the inverter stores our 40031 writes (the readback
+        looks right) but ignores them and runs its local EMS config.
+        Incident 2026-11-14: ~21 h with no export after a watchdog
+        last-resort, because this flag was never re-checked.
+        """
+        if ems_mode is None or ems_mode == EMS_WORK_MODE_REMOTE:
+            return
+        if self._remote_ems_enabled:
+            logger.warning(
+                "Inverter EMS work mode is %d, not remote (%d) — "
+                "re-enabling remote EMS on next dispatch",
+                ems_mode,
+                EMS_WORK_MODE_REMOTE,
+            )
+            emit(EventType.REMOTE_EMS_LOST, {"ems_mode": ems_mode})
+            self._remote_ems_enabled = False
 
     async def enable_remote_ems(self) -> bool:
         """Enable Remote EMS control mode."""
