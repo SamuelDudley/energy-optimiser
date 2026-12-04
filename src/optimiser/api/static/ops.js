@@ -12,6 +12,7 @@
 
 import { isNarrow, onBreakpointChange, registry } from "./chart-core.js";
 import { buildOpsCharts } from "./ops-charts.js";
+import { auth } from "./auth.js";
 
 const POLL_MS_FAST = 30_000; // matches server cache TTL
 const POLL_MS_SLOW = 60_000;
@@ -31,15 +32,10 @@ const opsState = {
 function $(id) { return document.getElementById(id); }
 function setOpsStatus(msg) { const el = $("ops-status"); if (el) el.textContent = msg; }
 
-// ── Auth: reuse the bearer token from dashboard.js (same localStorage key)
-const TOKEN_LS_KEY = "eo_dashboard_token";
+// ── Auth: the page's shared session/bearer handling (auth.js) ────
 
 async function opsFetch(path) {
-  const token = localStorage.getItem(TOKEN_LS_KEY);
-  if (!token) throw new Error("no token — open the Energy tab first to enter one");
-  const res = await fetch(path, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await auth.authFetch(path);
   if (!res.ok) throw new Error(`HTTP ${res.status} on ${path}`);
   return res.json();
 }

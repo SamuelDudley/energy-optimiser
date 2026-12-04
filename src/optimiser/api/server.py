@@ -66,6 +66,7 @@ _PUBLIC_PATHS = (
     "/dashboard/static/dashboard.css",
     "/dashboard/static/dashboard.js",
     "/dashboard/static/ops.js",
+    "/dashboard/static/auth.js",
     "/dashboard/static/uplot.esm.js",
     "/dashboard/static/uplot.min.css",
     "/dashboard/static/time-utils.js",

@@ -39,6 +39,7 @@ import { buildTsFigure } from "./panels.js";
 import { wireCursor } from "./cursor.js";
 import { buildSpendChart } from "./spend-chart.js";
 import { isNarrow, onBreakpointChange } from "./chart-core.js";
+import { auth } from "./auth.js";
 
 // ── Constants ──────────────────────────────────────────────────────
 
@@ -49,8 +50,6 @@ const FUTURE_HORIZON_MS = 48 * 3600 * 1000;          // x-axis right edge
 // the chart's right edge keeps marching forward without the SSE-driven
 // cursor pulling away from the last drawn sample.
 const HISTORY_REFRESH_MS = 150_000;
-
-const TOKEN_LS_KEY = "eo_dashboard_token";
 
 // Service-state value (string, from /readyz) → CSS class for the badge.
 const STATE_CLASS = {
@@ -116,9 +115,6 @@ function isNarrowViewport() {
 // ── State ──────────────────────────────────────────────────────────
 
 const state = {
-  token: null,
-  session: false,
-  who: null,
   config: null,
   snapshot: null,
   ready: null,                    // /readyz response: { ok, state, sigenergy_connected }
@@ -221,27 +217,8 @@ function clearError() {
 // ── API ────────────────────────────────────────────────────────────
 
 async function apiFetch(path, opts = {}) {
-  // With an OIDC session the cookie carries the auth and no header is
-  // needed; fetch sends same-origin cookies by default. The bearer path is
-  // unchanged for anyone still using a token.
-  if (!state.session && !state.token) throw new Error("no session and no token");
-  const headers = Object.assign({}, opts.headers || {});
-  if (!state.session && state.token) {
-    headers["Authorization"] = `Bearer ${state.token}`;
-  }
-  const res = await fetch(path, Object.assign({}, opts, { headers }));
-  if (res.status === 401) {
-    if (state.session) {
-      // The session expired underneath us. Send the user back through the
-      // identity provider rather than showing an error they cannot act on.
-      window.location.href = "/auth/login?rd=" +
-        encodeURIComponent(window.location.pathname + window.location.search);
-      throw new Error("session expired — signing in again");
-    }
-    localStorage.removeItem(TOKEN_LS_KEY);
-    state.token = null;
-    throw new Error("unauthorized — token cleared, reload to re-enter");
-  }
+  // Session cookie or bearer, and 401 handling: see auth.js.
+  const res = await auth.authFetch(path, opts);
   if (res.status === 503) {
     // Caller decides how to handle "not ready yet".
     const err = new Error("service not ready");
@@ -369,50 +346,6 @@ async function fetchLogs(limit = 200) {
   return data.records || [];
 }
 
-// ── Token bootstrap ────────────────────────────────────────────────
-
-// Ask the server whether this browser already has a session. Only if it
-// has none, and login is not configured, do we fall back to prompting for
-// a token — so a configured deployment never shows the prompt at all.
-async function ensureAuth() {
-  try {
-    const res = await fetch("/auth/whoami");
-    if (res.ok) {
-      const who = await res.json();
-      if (who.authenticated) {
-        state.session = true;
-        state.who = who.who || null;
-        return true;
-      }
-      // Login IS configured (the endpoint exists) but this browser has no
-      // session: go and get one instead of asking for a token.
-      window.location.href = "/auth/login?rd=" +
-        encodeURIComponent(window.location.pathname + window.location.search);
-      return false;
-    }
-  } catch (e) {
-    // No login configured, or the server is unreachable. Fall through to
-    // the token prompt, which is the pre-existing behaviour.
-  }
-  return ensureToken();
-}
-
-function ensureToken() {
-  let t = localStorage.getItem(TOKEN_LS_KEY);
-  if (!t) {
-    t = window.prompt(
-      "Enter the API bearer token (matches your config's bearer_token_env).\n" +
-      "Stored in localStorage on this device only."
-    );
-    if (!t) {
-      showError("No token entered — dashboard cannot fetch data.");
-      return false;
-    }
-    localStorage.setItem(TOKEN_LS_KEY, t.trim());
-  }
-  state.token = t.trim();
-  return true;
-}
 
 // ── Cursor model ───────────────────────────────────────────────────
 
@@ -1245,9 +1178,10 @@ async function applySnapshot(snap) {
 }
 
 // Long-lived SSE client. Uses fetch + ReadableStream (not EventSource)
-// so the bearer token rides on the Authorization header instead of
-// leaking into the URL query string. Reconnects with exponential
-// backoff on transient failures; gives up only on 401.
+// so a bearer token rides on the Authorization header instead of
+// leaking into the URL query string; with a session the cookie
+// authenticates (auth.js). Reconnects with exponential backoff on
+// transient failures; gives up only on 401.
 const SSE_BACKOFF_MS = [1000, 2000, 5000, 10000, 30000];
 
 function parseSseFrame(frame) {
@@ -1265,22 +1199,8 @@ function parseSseFrame(frame) {
 async function streamSnapshots() {
   let attempt = 0;
   while (true) {
-    if (!state.token) {
-      // Token not entered yet (or just cleared by a 401). Hold off.
-      await new Promise((r) => setTimeout(r, 1000));
-      continue;
-    }
     try {
-      const res = await fetch("/dashboard/stream", {
-        headers: { "Authorization": `Bearer ${state.token}` },
-        cache: "no-store",
-      });
-      if (res.status === 401) {
-        localStorage.removeItem(TOKEN_LS_KEY);
-        state.token = null;
-        showError("SSE unauthorized — reload to re-enter token");
-        return;
-      }
+      const res = await auth.authFetch("/dashboard/stream", { cache: "no-store" });
       if (!res.ok || !res.body) throw new Error(`SSE HTTP ${res.status}`);
 
       state.sseConnected = true;
@@ -1313,6 +1233,10 @@ async function streamSnapshots() {
         }
       }
     } catch (err) {
+      if (err.status === 401) {
+        showError(`Live updates stopped: ${err.message}`);
+        return;
+      }
       console.warn("SSE stream error", err);
     } finally {
       state.sseConnected = false;
@@ -1642,7 +1566,10 @@ async function main() {
     redrawDailySpend();
   });
 
-  if (!(await ensureAuth())) return;
+  if (!(await auth.ensureAuth())) {
+    showError("Not signed in — dashboard cannot fetch data.");
+    return;
+  }
 
   await loadConfig();
   await loadHistory();
@@ -1683,9 +1610,9 @@ async function main() {
 document.addEventListener("DOMContentLoaded", main);
 
 // ── User-strategy modes ───────────────────────────────────────────────
-// All HTTP calls route through apiFetch (sets the Authorization header,
-// handles 401 by clearing the token). Bare fetch() would 401 silently
-// against the protected /modes routes.
+// All HTTP calls route through apiFetch / auth.authFetch (session cookie
+// or bearer, 401 handling). Bare fetch() would 401 silently against the
+// protected /modes routes.
 const ModesUI = (() => {
   const panel = document.getElementById("mode-activate-panel");
   const form = document.getElementById("mode-activate-form");
@@ -1834,21 +1761,11 @@ const ModesUI = (() => {
     // res.json() chokes on the empty body. Use a bare auth fetch and
     // inspect status directly. 404 is benign (mode already expired
     // between render-poll and click).
-    if (!state.token) return;
     let resp;
     try {
-      resp = await fetch(`/modes/${kind}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${state.token}` },
-      });
+      resp = await auth.authFetch(`/modes/${kind}`, { method: "DELETE" });
     } catch (e) {
       showError(`Failed to cancel ${kind} mode: ${e.message}`);
-      return;
-    }
-    if (resp.status === 401) {
-      localStorage.removeItem(TOKEN_LS_KEY);
-      state.token = null;
-      showError(`Unauthorised — reload and re-enter the API token.`);
       return;
     }
     if (!resp.ok && resp.status !== 404) {
