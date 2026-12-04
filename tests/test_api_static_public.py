@@ -20,3 +20,13 @@ def test_every_static_script_and_stylesheet_is_public() -> None:
     missing = [f for f in files if f"/dashboard/static/{f}" not in _PUBLIC_PATHS]
 
     assert missing == []
+
+
+def test_every_static_script_and_stylesheet_is_served() -> None:
+    # The handler serves only files named in _STATIC_FILES; anything else
+    # is a 404, which breaks every module importing it just as a 401 does.
+    from optimiser.api.handlers.dashboard import _STATIC_FILES
+
+    files = sorted(p.name for p in STATIC.iterdir() if p.suffix in {".js", ".css"})
+
+    assert [f for f in files if f not in _STATIC_FILES] == []

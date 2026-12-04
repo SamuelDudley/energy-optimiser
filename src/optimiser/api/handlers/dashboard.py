@@ -49,6 +49,7 @@ _STATIC_FILES: dict[str, str] = {
     "dashboard.css": "text/css",
     "dashboard.js": "application/javascript",
     "ops.js": "application/javascript",
+    "auth.js": "application/javascript",
     # vendored uPlot
     "uplot.esm.js": "application/javascript",
     "uplot.min.css": "text/css",
