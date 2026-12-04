@@ -89,6 +89,7 @@ class EventType(StrEnum):
     REMOTE_EMS_LOST = auto()  # 30003 left REMOTE_EMS while we held 40029=1 — will re-enable
     PRICE_UPDATE = auto()
     PRICE_STALE = auto()
+    EXPORT_BLOCKED_NEGATIVE_PRICE = auto()  # Export clamped to 0: live feed-in price below zero
     EXPORT_BLOCKED_STALE_PRICE = auto()  # Export clamped to 0 because 5-min prices aged out
     HW_CYCLE_START = auto()
     HW_CYCLE_COMPLETE = auto()

@@ -93,6 +93,7 @@ def _make_service() -> Service:
     svc._config = MagicMock()
     svc._config.battery = BatteryConfig()
     svc._config.planner.lp_wall_clock_timeout_s = 12.0
+    svc._config.planner.tick_interval_s = 60
     svc._config.planner.lp_scenario_weights = {
         "p10": 0.20,
         "p50": 0.60,
@@ -107,6 +108,7 @@ def _make_service() -> Service:
     # export cap (curtail if current export price is negative).
     svc._amber = MagicMock()
     svc._amber.last_5min_prices = None
+    svc._amber.last_prices = None
 
     # Loads mock — `_lp_fallback` reads `controllers` (list of relay ctrls)
     svc._loads = MagicMock()

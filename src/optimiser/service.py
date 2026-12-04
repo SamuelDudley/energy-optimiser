@@ -35,6 +35,7 @@ from .lp.fallback import trigger_fallback
 from .lp.loads import build_lp_loads
 from .lp.result import SolveStatus
 from .lp.runtime import FallbackReason, LPRuntime
+from .lp.scenarios import live_prices_for_started
 from .lp.snapshot_adapter import (
     fallback_planner_output,
     lp_solution_to_planner_output,
@@ -161,6 +162,8 @@ class Service:
         self._last_bom_fetch = 0.0
         self._last_action: BatteryAction | None = None
         self._last_export_limit_kw: float | None = None
+        # Rising-edge flag for EXPORT_BLOCKED_NEGATIVE_PRICE.
+        self._export_blocked_negative = False
         self._curtailment_state = CurtailmentState()
         self._wake_loops: list = []
         # Freshest snapshot kept in-memory so /plan/current can return
@@ -245,7 +248,9 @@ class Service:
         self._state_machine.on_startup_complete(modbus_ok, amber_ok)
 
         if self._state_machine.should_fallback:
-            await self._sigenergy.set_fallback()
+            await self._sigenergy.set_fallback(
+                export_price_ckwh=self._fallback_export_price_ckwh(now_utc())
+            )
 
         # Start the read-only HTTP API. Safe to run alongside the tick
         # loop — handlers never block on Modbus or take locks that the
@@ -364,7 +369,9 @@ class Service:
         if self._sigenergy.connected:
             try:
                 await asyncio.wait_for(
-                    self._sigenergy.set_fallback(),
+                    self._sigenergy.set_fallback(
+                        export_price_ckwh=self._fallback_export_price_ckwh(now_utc())
+                    ),
                     timeout=5.0,
                 )
             except TimeoutError:
@@ -423,7 +430,9 @@ class Service:
                 # a failure here is logged but not re-raised — the tick
                 # can't proceed without state anyway.
                 try:
-                    await self._sigenergy.set_fallback()
+                    await self._sigenergy.set_fallback(
+                        export_price_ckwh=self._fallback_export_price_ckwh(now)
+                    )
                 except Exception:
                     logger.exception("set_fallback failed after state read returned None")
             return
@@ -481,7 +490,9 @@ class Service:
         # spikes inside otherwise-flat 30-min intervals — e.g. a brief
         # negative-export sub-window within a generally-expensive
         # evening interval.
-        prices_planning = list(prices_5min) + list(prices_30min)
+        # Slots already under way are priced at Amber's live price, not
+        # the stale advancedPrice forecast (see live_prices_for_started).
+        prices_planning = live_prices_for_started(list(prices_5min) + list(prices_30min), now)
         # Cache for /modes/suggest — see amber_price_window() below.
         self._last_prices_planning = prices_planning
         breaker = self._lp_runtime.breaker
@@ -560,7 +571,9 @@ class Service:
             # mode-2 adaptive trim path reads live PV/load with the cap
             # already in force, and uses (export_cap_kw) directly when
             # computing the Phase-B trim.
-            export_limit_kw = self._resolve_export_limit_kw(output.grid_export_limit_kw, tick_id)
+            export_limit_kw = self._resolve_export_limit_kw(
+                output.grid_export_limit_kw, tick_id, now=now
+            )
             if export_limit_kw is not None:
                 await self._sigenergy.set_export_limit_kw(export_limit_kw)
                 self._last_export_limit_kw = export_limit_kw
@@ -602,7 +615,7 @@ class Service:
                     self._sigenergy,
                     self._loads.controllers,
                     FallbackReason.LP_ERROR,
-                    export_price_ckwh=(current_5min.export_per_kwh if current_5min else None),
+                    export_price_ckwh=self._fallback_export_price_ckwh(now),
                     extra_context={"phase": "apply_lp_dispatch"},
                 )
                 await self._lp_runtime.latch(FallbackReason.LP_ERROR)
@@ -629,7 +642,7 @@ class Service:
             price_age = self._amber.prices_5min_age
             stale = price_age is None or price_age > EXPORT_PRICE_STALE_THRESHOLD
             await self._sigenergy.set_fallback(
-                export_price_ckwh=(current_5min.export_per_kwh if current_5min else None),
+                export_price_ckwh=self._fallback_export_price_ckwh(now),
                 block_export=stale,
             )
 
@@ -838,15 +851,36 @@ class Service:
         self._touch_heartbeat()
 
     def _resolve_export_limit_kw(
-        self, lp_export_limit_kw: float | None, tick_id: str
+        self, lp_export_limit_kw: float | None, tick_id: str, *, now: datetime
     ) -> float | None:
-        """Apply the stale-price guard to the LP's intended export limit.
+        """Apply the export guards to the LP's intended export limit.
 
-        Returns 0.0 instead of the LP's value when the cached 5-min Amber
-        price is older than EXPORT_PRICE_STALE_THRESHOLD. The LP may have
-        based its decision on a price that has since flipped sign, in which
-        case exporting would cost us real money. Pass-through otherwise.
+        Returns 0.0 whatever the LP planned (including no limit at all,
+        which would leave the last written limit in force) while the live
+        feed-in price is negative now or in an interval starting before
+        the next tick: exporting then costs money. Never export at a
+        negative price — the export limit is how that is enforced.
+
+        Otherwise returns 0.0 instead of the LP's value when the cached
+        5-min Amber price is older than EXPORT_PRICE_STALE_THRESHOLD. The
+        LP may have based its decision on a price that has since flipped
+        sign. Pass-through otherwise.
         """
+        negative = self._export_price_negative_before_next_tick(now)
+        if negative is not None:
+            if not self._export_blocked_negative:
+                emit(
+                    EventType.EXPORT_BLOCKED_NEGATIVE_PRICE,
+                    {
+                        "lp_export_limit_kw": lp_export_limit_kw,
+                        "export_price_ckwh": negative.export_per_kwh,
+                        "interval_start": negative.start.isoformat(),
+                    },
+                    tick_id=tick_id,
+                )
+            self._export_blocked_negative = True
+            return 0.0
+        self._export_blocked_negative = False
         if lp_export_limit_kw is None or lp_export_limit_kw <= 0:
             return lp_export_limit_kw
         age = self._amber.prices_5min_age
@@ -862,6 +896,37 @@ class Service:
             tick_id=tick_id,
         )
         return 0.0
+
+    def _export_price_negative_before_next_tick(self, now: datetime) -> PriceInterval | None:
+        """The first interval with a negative live feed-in price that covers
+        `now` or starts before the next tick, else None.
+
+        Uses the 5-min prices, and the 30-min interval covering `now` when
+        no 5-min interval does.
+        """
+        horizon = now + timedelta(seconds=self._config.planner.tick_interval_s)
+        window = [
+            p for p in self._amber.last_5min_prices or [] if p.start < horizon and p.end > now
+        ]
+        if not any(p.start <= now for p in window):
+            window += [p for p in self._amber.last_prices or [] if p.start <= now < p.end]
+        return next((p for p in window if p.export_per_kwh < 0), None)
+
+    def _fallback_export_price_ckwh(self, now: datetime) -> float | None:
+        """Export price to hand a fallback: the negative price if export
+        would cost money before the next tick, else the live price now
+        (5-min, then 30-min), else None — and the fallback blocks export
+        when it is None.
+        """
+        negative = self._export_price_negative_before_next_tick(now)
+        if negative is not None:
+            return negative.export_per_kwh
+        covering = [
+            p
+            for p in (self._amber.last_5min_prices or []) + (self._amber.last_prices or [])
+            if p.start <= now < p.end
+        ]
+        return covering[0].export_per_kwh if covering else None
 
     def _check_curtailment(self, state, tick_id: str) -> None:
         kind, body = evaluate_curtailment(
@@ -1220,8 +1285,7 @@ class Service:
         """Trigger the paranoid fallback writes, latch the breaker, and
         emit the BREAKER_LATCHED event. Used by every LP failure path so
         the side effects stay consistent."""
-        prices = self._amber.last_5min_prices
-        export_price = prices[0].export_per_kwh if prices else None
+        export_price = self._fallback_export_price_ckwh(now_utc())
         await trigger_fallback(
             self._sigenergy,
             self._loads.controllers,

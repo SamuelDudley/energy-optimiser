@@ -49,21 +49,27 @@ slot:
 3. Otherwise fall back to the spot point estimate
    (`import_per_kwh` / `export_per_kwh`).
 
-Step (1) only fires on ForecastInterval rows where Amber publishes
-the full advancedPrice block. Step (2) catches partial / malformed
-data (defence in depth — Amber publishes the whole block atomically
-in practice). Step (3) fires on settled intervals (CurrentInterval /
-ActualInterval) where there is no advancedPrice — at that point the
-spot field holds the locked actual price, so all band scenarios
-collapse to the same value at that slot. This collapse means that
-non-anticipativity at slot 0 is never disturbed by the band itself
-on a locked or near-locked slot — the price-axis variation only
-exists on forward forecast slots.
+Step (1) only fires on rows that carry the advancedPrice block. Step
+(2) catches partial / malformed data (defence in depth — Amber
+publishes the whole block atomically in practice). Step (3) fires
+when there is no advancedPrice, and the spot field holds Amber's
+live price, so all band scenarios collapse to the same value at
+that slot.
+
+Amber does NOT drop advancedPrice once an interval starts: an
+unlocked CurrentInterval carries it, and the 5-min feed is polled
+mid-slot, so for the first ~2.5 min of every slot the current
+interval is still the ForecastInterval row fetched before it began.
+`live_prices_for_started` strips the band from intervals that have
+started, so slot 0 is always priced at the live value (2026-12-04:
+live -104 c feed-in, stale predicted +19 c, the LP exported into
+it). The price-axis variation only exists on slots yet to start.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -151,6 +157,30 @@ def _resolve(
     if band_predicted is not None:
         return band_predicted
     return point_fallback
+
+
+def live_prices_for_started(prices: list[PriceInterval], now: datetime) -> list[PriceInterval]:
+    """Clear the advancedPrice band on every interval that has started.
+
+    Once an interval is under way, `import_per_kwh` / `export_per_kwh`
+    is the live dispatch price and the band is a stale forecast. With
+    the band cleared, every resolver leg falls through to the live
+    price. Intervals yet to start keep their forecast.
+    """
+    return [
+        replace(
+            p,
+            forecast_low=None,
+            forecast_predicted=None,
+            forecast_high=None,
+            export_forecast_low=None,
+            export_forecast_predicted=None,
+            export_forecast_high=None,
+        )
+        if p.start <= now
+        else p
+        for p in prices
+    ]
 
 
 def _point_scenario() -> PriceScenario:

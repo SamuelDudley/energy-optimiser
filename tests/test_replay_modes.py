@@ -35,3 +35,16 @@ def test_empty_snapshot_modes_yields_empty_overrides() -> None:
     slots = [now + timedelta(minutes=5 * i) for i in range(12)]
     overrides = build_overrides_from_snapshot((), now, slots)
     assert overrides == ModeOverrides.empty(12)
+
+
+def test_conserve_until_cancelled_is_active_on_every_slot() -> None:
+    # A conserve mode with no end runs until cancelled (modes.py treats
+    # end_at=None as active). Replay crashed comparing a slot to None.
+    now = datetime(2026, 12, 4, 6, 40, 0, tzinfo=UTC)
+    snap_modes = (ActiveModeRecord(kind="conserve", end_at=None, params={"floor_c_per_kwh": 0.5}),)
+    slots = [now + timedelta(minutes=5 * i) for i in range(12)]
+
+    overrides = build_overrides_from_snapshot(snap_modes, now, slots)
+
+    assert all(overrides.conserve_active_at)
+    assert overrides.conserve_floor_c_per_kwh == 0.5

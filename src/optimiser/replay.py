@@ -38,6 +38,7 @@ from .config import BatteryConfig, ManagedLoadConfig
 from .lp.dispatch import dispatch_from_slot
 from .lp.loads import build_lp_loads
 from .lp.result import SolveStatus
+from .lp.scenarios import live_prices_for_started
 from .lp.snapshot_adapter import lp_solution_to_planner_output
 from .lp.solver import solve_stochastic
 from .modes import ModeOverrides
@@ -101,11 +102,14 @@ def build_overrides_from_snapshot(
     buy = by_kind.get("buy")
     conserve = by_kind.get("conserve")
     return ModeOverrides(
-        buy_active_at=tuple((buy is not None and slot < buy.end_at) for slot in slots),
+        buy_active_at=tuple(
+            (buy is not None and (buy.end_at is None or slot < buy.end_at)) for slot in slots
+        ),
         buy_ceiling_c_per_kwh=(buy.params["ceiling_c_per_kwh"] if buy else None),
         buy_soc_cutoff_pct=(buy.params.get("soc_cutoff_pct") if buy else None),
         conserve_active_at=tuple(
-            (conserve is not None and slot < conserve.end_at) for slot in slots
+            (conserve is not None and (conserve.end_at is None or slot < conserve.end_at))
+            for slot in slots
         ),
         conserve_floor_c_per_kwh=(conserve.params["floor_c_per_kwh"] if conserve else None),
     )
@@ -474,7 +478,9 @@ def _solve_candidate(
     try:
         solution = solve_stochastic(
             state=snap.system_state,
-            prices_planning=snap.price_forecast,
+            prices_planning=live_prices_for_started(
+                snap.price_forecast, snap.system_state.timestamp
+            ),
             pv_forecast=snap.pv_forecast,
             load_profile=snap.load_profile,
             managed_loads=snap.managed_loads,

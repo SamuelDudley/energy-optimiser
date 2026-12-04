@@ -973,26 +973,23 @@ class SigenergyController:
         - `block_export=True` → 0 kW. Used by the watcher on verify
           deviation: we've lost control of the inverter, so don't push
           power to grid until trust is restored.
+        - Price unknown → 0 kW (curtail). Never export when it may cost
+          money: with no price there is no way to know it doesn't.
         - `export_price_ckwh < 0` (we would pay to export) → 0 kW (curtail).
-        - Otherwise (price ≥ 0 or price unknown) → `battery.export_limit_kw`
-          (DNSP max). Price-unknown defaulting to DNSP is the revenue-
-          maximising choice for the common case; the edge case where we
-          lose money during a price-negative window with no price cache is
-          bounded by the watchdog (90 s) or the next LP tick (60 s).
+        - Price known and ≥ 0 → `battery.export_limit_kw` (DNSP max).
         """
         if block_export:
             export_cap_kw = 0.0
             export_reason = "block_export (verify deviation)"
-        elif export_price_ckwh is not None and export_price_ckwh < 0:
+        elif export_price_ckwh is None:
+            export_cap_kw = 0.0
+            export_reason = "price=unknown"
+        elif export_price_ckwh < 0:
             export_cap_kw = 0.0
             export_reason = f"price={export_price_ckwh:.2f}c/kWh"
         else:
             export_cap_kw = self._battery.export_limit_kw
-            export_reason = (
-                f"price={export_price_ckwh:.2f}c/kWh"
-                if export_price_ckwh is not None
-                else "price=unknown"
-            )
+            export_reason = f"price={export_price_ckwh:.2f}c/kWh"
         logger.info(
             "Setting fallback: Maximum Self Consumption + export=%.1fkW (%s)",
             export_cap_kw,
