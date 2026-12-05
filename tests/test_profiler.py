@@ -9,6 +9,7 @@ from freezegun import freeze_time
 from optimiser.config import StorageConfig
 from optimiser.profiler import assess_maturity, build_load_profile, smooth_slots
 from optimiser.store import TelemetryStore
+from optimiser.time_utils import utc_to_local
 from optimiser.types import LoadTelemetryRow, TelemetryRow
 
 UTC = UTC
@@ -31,7 +32,7 @@ def _fill_store(store: TelemetryStore, days: int, temp: float = 20.0) -> None:
     for day in range(days):
         for interval in range(288):  # 5-min intervals per day
             ts = base + timedelta(days=day, minutes=interval * 5)
-            hour = (ts.hour + 10) % 24  # approximate local hour
+            hour = utc_to_local(ts).hour
             # Simulate daily load pattern
             if 7 <= hour <= 9 or 17 <= hour <= 21:
                 load = 3.5 + (hour - 17) * 0.2 if hour >= 17 else 2.5

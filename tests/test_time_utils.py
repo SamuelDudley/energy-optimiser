@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from optimiser.time_utils import (
-    CANBERRA_TZ,
     NEM_TZ,
     UTC,
     local_hour_to_utc_hour,
@@ -15,6 +15,8 @@ from optimiser.time_utils import (
     slot_index,
     snap_to_interval,
 )
+
+CANBERRA = ZoneInfo("Australia/Canberra")
 
 
 class TestNEMConversions:
@@ -46,13 +48,13 @@ class TestLocalHourConversion:
 
     def test_winter_local_17_to_utc(self) -> None:
         # Winter: 17:00 AEST = 07:00 UTC
-        ref = datetime(2026, 7, 1, 12, 0, tzinfo=CANBERRA_TZ)
+        ref = datetime(2026, 7, 1, 12, 0, tzinfo=CANBERRA)
         utc_hour = local_hour_to_utc_hour(17, ref)
         assert utc_hour == 7
 
     def test_summer_local_17_to_utc(self) -> None:
         # Summer: 17:00 AEDT = 06:00 UTC
-        ref = datetime(2026, 1, 15, 12, 0, tzinfo=CANBERRA_TZ)
+        ref = datetime(2026, 1, 15, 12, 0, tzinfo=CANBERRA)
         utc_hour = local_hour_to_utc_hour(17, ref)
         assert utc_hour == 6
 

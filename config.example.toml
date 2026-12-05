@@ -1,6 +1,12 @@
 # Energy Optimiser Configuration
 # Copy to /etc/energy-optimiser/config.toml and fill in secrets.
 
+[site]
+# The household's clock (IANA name). Storage and arithmetic are UTC; this only
+# sets what "18:00" and "a weekday" mean for the load profile, local deadlines
+# and schedule dates. Independent of the container's TZ. NEM time is UTC+10.
+timezone = "Australia/Canberra"
+
 [amber]
 api_key = "AMBER_API_KEY"
 site_id = "AMBER_SITE_ID"                # From GET /sites

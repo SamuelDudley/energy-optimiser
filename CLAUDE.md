@@ -91,13 +91,14 @@ The Modbus register `REG_ESS_MAX_CHARGING_LIMIT` (40032) sets the limit the inve
 - **All storage is UTC.** The `ts` column in DuckDB is `TIMESTAMPTZ`. Never store NEM time or local time.
 - **NEM time is NOT local time.** NEM is always UTC+10. Canberra is UTC+10 in winter (AEST) and UTC+11 in summer (AEDT). A 1-hour error in the evening reserve window costs real money. See `time_utils.py` and spec §6.8.
 - **Config times are local.** `deadline_hour_local = 22` means 10pm Canberra time, not NEM time. Conversion happens in `lp/loads.py` and `time_utils.py`.
+- **"Local" is `[site] timezone`, never the process or DuckDB session zone.** `load_config` sets it in `time_utils` (default `Australia/Canberra`); `local_tz()` reads it. SQL that needs a household hour or weekday converts explicitly with `timezone(<zone>, ts)`: bare `EXTRACT(HOUR FROM ts)` on a TIMESTAMPTZ uses the session TimeZone, which is Etc/UTC in the container and the host zone elsewhere. Until 2026-12 the load profile did exactly that and was shifted 10–11 h against the planner's `slot_index` in production only.
 
 ## Code conventions
 
 - Python 3.12+. Full type hints on all functions, including return types.
 - All value types are frozen dataclasses with `slots=True` in `types.py`. Don't scatter dataclass definitions across modules.
 - Async throughout. All I/O (Modbus, HTTP, DuckDB) is async. The LP solver is synchronous (runs in `asyncio.to_thread`).
-- No global state. All state lives in the `Service` class or in individual client instances.
+- No global state. All state lives in the `Service` class or in individual client instances. Exception: the household timezone in `time_utils`, process-wide configuration set once by `load_config`.
 - Structured logging only. Use `logging_utils.emit()` for events, `logger.info/warning/exception` for operational messages. Never `print()`.
 
 ## Testing

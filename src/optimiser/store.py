@@ -11,6 +11,7 @@ import duckdb
 
 from .config import StorageConfig
 from .logging_utils import emit
+from .time_utils import local_tz
 from .types import (
     AmberUsageRow,
     EventType,
@@ -822,6 +823,11 @@ class TelemetryStore:
         if agg_fn is None:
             raise ValueError(f"unknown statistic {statistic!r}; expected 'mean' or 'median'")
         ref = as_of or datetime.now(UTC)
+        # Slot and weekday are the household's clock, converted explicitly
+        # so the DuckDB session TimeZone (Etc/UTC in the container) can't
+        # shift the profile against the planner's `slot_index`.
+        zone = local_tz().key.replace("'", "''")
+        local_ts = f"timezone('{zone}', t.ts)"
         conditions = [
             "t.house_load_kw IS NOT NULL",
             "t.schema_version >= ?",
@@ -831,9 +837,9 @@ class TelemetryStore:
 
         if weekday is not None:
             if weekday:
-                conditions.append("EXTRACT(DOW FROM t.ts) BETWEEN 1 AND 5")
+                conditions.append(f"EXTRACT(DOW FROM {local_ts}) BETWEEN 1 AND 5")
             else:
-                conditions.append("EXTRACT(DOW FROM t.ts) IN (0, 6)")
+                conditions.append(f"EXTRACT(DOW FROM {local_ts}) IN (0, 6)")
 
         if occupied is not None:
             conditions.append("t.occupied = ?")
@@ -874,7 +880,7 @@ class TelemetryStore:
                 GROUP BY ts
             )
             SELECT
-                (EXTRACT(HOUR FROM t.ts) * 2 + EXTRACT(MINUTE FROM t.ts) / 30)::INT AS slot,
+                EXTRACT(HOUR FROM {local_ts}) * 2 + EXTRACT(MINUTE FROM {local_ts}) // 30 AS slot,
                 {agg_fn}(GREATEST(t.house_load_kw - COALESCE(m.managed_kw, 0.0), 0.0)) AS stat_kw
             FROM telemetry t
             LEFT JOIN managed_per_ts m ON m.ts = t.ts

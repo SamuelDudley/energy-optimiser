@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .hardware import PV_ARRAY_KW
+from .time_utils import DEFAULT_LOCAL_TIMEZONE, set_local_timezone
 from .types import LoadCategory
 
 
@@ -347,6 +348,15 @@ class APIConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SiteConfig:
+    # The household's clock (IANA name). Used only for household-clock
+    # questions: the load profile's half-hour of day and weekday, local
+    # deadlines and schedule dates. Storage and arithmetic stay UTC; NEM
+    # time is a fixed UTC+10 regardless.
+    timezone: str = DEFAULT_LOCAL_TIMEZONE
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     amber: AmberConfig
     solcast: SolcastConfig
@@ -358,6 +368,7 @@ class Config:
     storage: StorageConfig
     planner: PlannerConfig
     api: APIConfig
+    site: SiteConfig = field(default_factory=SiteConfig)
 
 
 _VALID_SCHEDULE_STATES = frozenset({"off", "on"})
@@ -465,6 +476,9 @@ def load_config(path: str | Path) -> Config:
         raw = tomllib.load(f)
 
     loads = [_parse_load(entry) for entry in raw.get("managed_load", [])]
+    site = SiteConfig(**raw.get("site", {}))
+    # Process-wide: every local-time conversion reads it (time_utils).
+    set_local_timezone(site.timezone)
 
     return Config(
         amber=AmberConfig(**raw.get("amber", {})),
@@ -477,4 +491,5 @@ def load_config(path: str | Path) -> Config:
         storage=StorageConfig(**raw.get("storage", {})),
         planner=PlannerConfig(**raw.get("planner", {})),
         api=APIConfig(**raw.get("api", {})),
+        site=site,
     )
